@@ -1,0 +1,126 @@
+"""Consistent RED EYE / Reddie message designs."""
+from __future__ import annotations
+
+from datetime import datetime
+
+import discord
+
+RED = discord.Colour.from_rgb(200, 16, 46)
+DARK = discord.Colour.from_rgb(40, 40, 40)
+GREY = discord.Colour.from_rgb(120, 120, 120)
+FOOTER = "RED EYE · The Red Pin Club"
+
+STATUS_LABEL = {
+    "draft": "Draft (not submitted)", "pending": "Pending review", "info_requested": "Information requested",
+    "flagged": "Flagged for review", "approved": "Approved", "rejected": "Rejected",
+    "cancelled": "Cancelled", "rules_declined": "Rules declined", "completed": "Completed",
+}
+STATUS_COLOUR = {
+    "pending": RED, "flagged": discord.Colour.orange(), "info_requested": discord.Colour.gold(),
+    "approved": discord.Colour.green(), "rejected": DARK, "cancelled": GREY, "draft": GREY,
+    "rules_declined": GREY, "completed": discord.Colour.green(),
+}
+
+
+def reddie_thumb(db, expression: str = "default") -> str | None:
+    """Administrators can set reddie.<expression> image URLs; None means no image yet (placeholder)."""
+    return db.get_config(f"reddie.{expression}") or db.get_config("reddie.default")
+
+
+def base(title: str, description: str | None = None, *, colour=RED, thumb: str | None = None) -> discord.Embed:
+    embed = discord.Embed(title=title, description=description, colour=colour)
+    embed.set_author(name="Reddie · RED EYE")
+    if thumb:
+        embed.set_thumbnail(url=thumb)
+    embed.set_footer(text=FOOTER)
+    return embed
+
+
+def ts(iso: str | None) -> str:
+    if not iso:
+        return "—"
+    return f"<t:{int(datetime.fromisoformat(iso).timestamp())}:f>"
+
+
+def welcome(thumb=None) -> discord.Embed:
+    return base(
+        "Welcome to The Red Pin Club",
+        "Hi, I'm Reddie. Before you can enter the club, RED EYE has to confirm that you are a student. "
+        "It takes about five minutes.\n\n"
+        "**1.** Register your details\n**2.** Upload a photo of your school ID\n**3.** An administrator reviews it\n"
+        "**4.** Agree to the Rules and Regulations\n**5.** Receive your RED EYE ID\n\n"
+        "**Privacy:** your school ID photo is seen only by RED EYE administrators and is deleted shortly after "
+        "your application is decided.",
+        thumb=thumb)
+
+
+def upload_instructions(app, thumb=None) -> discord.Embed:
+    return base(
+        "Step 2 of 3 · Upload your school ID",
+        f"Thanks, {app['full_name']}. Your details are saved (reference **{app['reference_number']}**).\n\n"
+        "Now type **/submitid** and attach a clear photo of the **front of your school ID**. "
+        "Make sure your name and ID number are readable.\n\n"
+        "Only you can see that command and your photo while you send it.", thumb=thumb)
+
+
+def summary(app, thumb=None) -> discord.Embed:
+    e = base("Step 3 of 3 · Check and submit",
+             "Please check everything. When it's right, tap **Submit application**.", thumb=thumb)
+    e.add_field(name="Full legal name", value=app["full_name"], inline=False)
+    e.add_field(name="Student ID number", value=app["student_number"])
+    e.add_field(name="Grade / Section", value=f"{app['grade_level']} · {app['section']}")
+    e.add_field(name="School email", value=app["school_email"], inline=False)
+    e.add_field(name="School ID photo", value="Received ✔", inline=False)
+    e.add_field(name="Reference", value=app["reference_number"])
+    return e
+
+
+def review_embed(app, *, revisions: int = 0, doc_status: str | None = None) -> discord.Embed:
+    status = app["status"]
+    e = discord.Embed(title=f"Application {app['reference_number']}", colour=STATUS_COLOUR.get(status, RED))
+    e.set_author(name="RED EYE · Administrative review")
+    e.add_field(name="Full legal name", value=app["full_name"] or "—", inline=False)
+    e.add_field(name="Student ID number", value=app["student_number"] or "—")
+    e.add_field(name="Grade / Section", value=f"{app['grade_level']} · {app['section']}")
+    e.add_field(name="School email", value=app["school_email"] or "—", inline=False)
+    e.add_field(name="Discord", value=f"<@{app['discord_user_id']}> ({app['discord_username']})")
+    e.add_field(name="Discord user ID", value=str(app["discord_user_id"]))
+    e.add_field(name="Submitted", value=ts(app["submitted_at"]))
+    e.add_field(name="Status", value=STATUS_LABEL.get(status, status))
+    photo = {"stored": "Stored (admin view only)", "deleted": "Deleted per retention rule",
+             "delete_failed": "Deletion pending", None: "None on file"}.get(doc_status, doc_status)
+    e.add_field(name="School ID photo", value=photo)
+    if revisions:
+        e.add_field(name="Revisions", value=f"{revisions} earlier version(s) kept in history")
+    if app["flag_reason"] and status == "flagged":
+        e.add_field(name="Flag reason", value=app["flag_reason"], inline=False)
+    if status == "info_requested" and app["info_request"]:
+        e.add_field(name="Information requested", value=app["info_request"], inline=False)
+    if app["decided_by"] and status in ("approved", "rejected"):
+        e.add_field(name="Decision", value=f"{STATUS_LABEL[status]} by <@{app['decided_by']}> on {ts(app['decided_at'])}", inline=False)
+    if status == "rejected" and app["decision_reason"]:
+        e.add_field(name="Reason", value=app["decision_reason"], inline=False)
+    if status == "cancelled" and app["decision_reason"]:
+        e.add_field(name="Cancelled", value=app["decision_reason"], inline=False)
+    e.set_footer(text=FOOTER)
+    return e
+
+
+def student_status(app, thumb=None) -> discord.Embed:
+    status = app["status"]
+    shown = "Pending review" if status == "flagged" else STATUS_LABEL.get(status, status)  # flags stay internal
+    e = base("Your application", colour=STATUS_COLOUR.get("pending" if status == "flagged" else status, RED), thumb=thumb)
+    e.add_field(name="Reference", value=app["reference_number"])
+    e.add_field(name="Status", value=shown)
+    e.add_field(name="Submitted", value=ts(app["submitted_at"]))
+    if status == "info_requested":
+        e.add_field(name="What we need from you", value=app["info_request"] or "—", inline=False)
+        e.add_field(name="Next step", value="Run **/verify** to correct your application.", inline=False)
+    elif status == "draft":
+        e.add_field(name="Next step", value="Run **/verify** to continue your registration.", inline=False)
+    elif status == "rejected":
+        e.add_field(name="Reason", value=app["decision_reason"] or "—", inline=False)
+        e.add_field(name="Next step", value="You may apply again with **/verify**.", inline=False)
+    elif status == "approved":
+        e.add_field(name="Next step", value="Your identity is approved. The Rules and Regulations step comes next.", inline=False)
+    return e
