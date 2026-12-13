@@ -10,8 +10,9 @@ from discord.ext import commands
 
 from config import Config, ConfigError, load_config
 from database.database import Database
+from integrations.id_vault import IdVault, load_or_create_key
 
-COGS = ["cogs.setup"]
+COGS = ["cogs.setup", "cogs.verification", "cogs.applications"]
 
 
 class RedactingFilter(logging.Filter):
@@ -36,6 +37,12 @@ class RedEyeBot(commands.Bot):
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.config = config
         self.db = db
+        data_dir = config.database_path.parent
+        key, generated = load_or_create_key(config.id_encryption_key, data_dir / ".id_key")
+        if generated:
+            logging.getLogger("redeye").warning(
+                "ID_ENCRYPTION_KEY is not set; using a locally generated key file. Set the secret for real use.")
+        self.vault = IdVault(data_dir / "id_uploads", key)
         self.tree.on_error = self.on_app_command_error
 
     async def setup_hook(self) -> None:
@@ -52,7 +59,9 @@ class RedEyeBot(commands.Bot):
         logging.getLogger("redeye").info("RED EYE online as %s", self.user)
 
     async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
-        if isinstance(error, app_commands.CheckFailure):
+        if isinstance(error, app_commands.CommandOnCooldown):
+            text = f"Slow down a little. Try again in {error.retry_after:.0f} seconds."
+        elif isinstance(error, app_commands.CheckFailure):
             text = str(error) or "You are not authorized to use this command."
         else:
             logging.getLogger("redeye").exception("Command error", exc_info=error)

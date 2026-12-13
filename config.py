@@ -40,6 +40,8 @@ class Config:
     verification_channel_id: int | None
     review_channel_id: int | None
     id_photo_grace_hours: int
+    id_encryption_key: str | None
+    school_email_domain: str | None
     log_level: str
 
     @property
@@ -48,7 +50,7 @@ class Config:
 
     def secrets(self) -> list[str]:
         """Values that must never appear in logs."""
-        return [s for s in (self.discord_token, self.google_service_account_json) if s]
+        return [s for s in (self.discord_token, self.google_service_account_json, self.id_encryption_key) if s]
 
 
 def load_config(env: dict | None = None) -> Config:
@@ -81,5 +83,7 @@ def load_config(env: dict | None = None) -> Config:
         verification_channel_id=_int_or_none("VERIFICATION_CHANNEL_ID", env),
         review_channel_id=_int_or_none("REVIEW_CHANNEL_ID", env),
         id_photo_grace_hours=grace,
+        id_encryption_key=(env.get("ID_ENCRYPTION_KEY") or "").strip() or None,
+        school_email_domain=((env.get("SCHOOL_EMAIL_DOMAIN") or "").strip().lstrip("@").lower() or None),
         log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper(),
     )
