@@ -201,7 +201,7 @@ class Verification(commands.Cog):
                 f"Reference **{app['reference_number']}**. An administrator is checking it. You'll get a message when there's a decision.",
                 thumb=self.thumb("review")))
         if status == "approved":
-            return await self.reply(interaction, embed=embeds.student_status(app, self.thumb("approved")))
+            return await self.bot.get_cog("Identification").show_rules_here(interaction)
 
     async def _resume_draft(self, interaction, app) -> None:
         cleaned, errors = validate_registration(_prefill(app), self.bot.config.school_email_domain)

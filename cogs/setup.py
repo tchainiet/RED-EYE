@@ -7,6 +7,7 @@ from discord.ext import commands
 
 from security.audit import log_standalone
 from security.permissions import admin_only, resolve_admin_role_id
+from services import identification_service as isvc
 
 RED = discord.Colour.from_rgb(200, 16, 46)
 
@@ -141,6 +142,8 @@ class SetupCog(commands.Cog):
         embed.add_field(name="Database", value="Healthy" if ok else "INTEGRITY PROBLEM", inline=True)
         embed.add_field(name="Schema", value=version or "none", inline=True)
         embed.add_field(name="Admin role set", value="Yes" if role_id else "No (run /setup)", inline=True)
+        rules = await db.arun(isvc.get_current_rules, db)
+        embed.add_field(name="Rules", value=rules["version"] + (" (placeholder, publish real rules)" if rules["created_by"] is None else ""), inline=True)
         embed.add_field(name="Google", value="Configured" if self.bot.config.google_enabled else "Not configured yet", inline=True)
         await interaction.response.send_message(embed=embed, ephemeral=True)
 

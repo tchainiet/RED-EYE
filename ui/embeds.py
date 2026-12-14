@@ -122,5 +122,50 @@ def student_status(app, thumb=None) -> discord.Embed:
         e.add_field(name="Reason", value=app["decision_reason"] or "—", inline=False)
         e.add_field(name="Next step", value="You may apply again with **/verify**.", inline=False)
     elif status == "approved":
-        e.add_field(name="Next step", value="Your identity is approved. The Rules and Regulations step comes next.", inline=False)
+        e.add_field(name="Next step", value="Your identity is approved. Run **/verify** to read and agree to the Rules and Regulations.", inline=False)
+    elif status == "completed":
+        e.add_field(name="Next step", value="You're a verified member. Use **/myid** to see your RED EYE ID.", inline=False)
+    elif status == "rules_declined":
+        e.add_field(name="What happened", value="You chose not to accept the Rules and Regulations, so you were not admitted. You may apply again with **/verify**.", inline=False)
+    return e
+
+
+def rules_embed(rules, thumb=None, intro: str | None = None) -> discord.Embed:
+    e = discord.Embed(title="Rules and Regulations", description=(intro + "\n\n" if intro else "") + rules["content"], colour=RED)
+    e.set_author(name="Reddie · RED EYE")
+    if thumb:
+        e.set_thumbnail(url=thumb)
+    e.set_footer(text=f"{FOOTER} · Rules and Regulations {rules['version']}")
+    return e
+
+
+def rules_version_from_message(message) -> str | None:
+    """The version a person was shown is stored in the footer of the message they clicked on."""
+    try:
+        text = message.embeds[0].footer.text or ""
+    except (IndexError, AttributeError):
+        return None
+    marker = "Rules and Regulations "
+    return text.rsplit(marker, 1)[-1].strip() if marker in text else None
+
+
+def admitted(red_eye_id: str, new_id: bool, version: str, thumb=None) -> discord.Embed:
+    e = base("Welcome to The Red Pin Club",
+             "You're verified. " + ("Your RED EYE ID has been issued." if new_id else "Welcome back. Your original RED EYE ID has been restored."),
+             colour=discord.Colour.green(), thumb=thumb)
+    e.add_field(name="Your RED EYE ID", value=f"**{red_eye_id}**")
+    e.add_field(name="Rules accepted", value=version)
+    e.add_field(name="Keep in mind", value="Your ID stays the same for as long as you're a member. Use **/myid** any time to see it.", inline=False)
+    return e
+
+
+def profile(row, thumb=None) -> discord.Embed:
+    e = base("Your RED EYE profile", thumb=thumb)
+    e.add_field(name="RED EYE ID", value=row["red_eye_id"] or "Not issued yet")
+    e.add_field(name="Membership", value=(row["membership_status"] or "none").title())
+    e.add_field(name="Full legal name", value=row["full_name"], inline=False)
+    e.add_field(name="Student ID number", value=row["student_number"])
+    e.add_field(name="Grade / Section", value=f"{row['grade_level']} · {row['section']}")
+    e.add_field(name="School email", value=row["school_email"], inline=False)
+    e.add_field(name="Rules accepted", value=row["rules_version"] or "—")
     return e

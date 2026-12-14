@@ -12,7 +12,7 @@ from config import Config, ConfigError, load_config
 from database.database import Database
 from integrations.id_vault import IdVault, load_or_create_key
 
-COGS = ["cogs.setup", "cogs.verification", "cogs.applications"]
+COGS = ["cogs.setup", "cogs.verification", "cogs.applications", "cogs.identification"]
 
 
 class RedactingFilter(logging.Filter):

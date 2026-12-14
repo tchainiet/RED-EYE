@@ -65,9 +65,12 @@ async def apply_roles(guild: discord.Guild, member: discord.Member | None, db, *
     return problems
 
 
-async def send_dm(user: discord.abc.User, embed: discord.Embed) -> bool:
+async def send_dm(user: discord.abc.User, embed: discord.Embed, view: discord.ui.View | None = None) -> bool:
     try:
-        await user.send(embed=embed)
+        if view is not None:
+            await user.send(embed=embed, view=view)
+        else:
+            await user.send(embed=embed)
         return True
     except (discord.Forbidden, discord.HTTPException):
         return False

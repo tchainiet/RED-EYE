@@ -15,7 +15,7 @@ EVENT_TYPES = {
     "id_generated", "member_suspended", "member_reinstated", "member_revoked", "member_left",
     "profile_modified", "settings_changed", "backup_created", "backup_restored",
     "sync_completed", "sync_failed", "setup_run", "document_deleted", "roles_overridden",
-    "application_cancelled", "application_resubmitted", "id_viewed",
+    "application_cancelled", "application_resubmitted", "id_viewed", "rules_published",
 }
 
 

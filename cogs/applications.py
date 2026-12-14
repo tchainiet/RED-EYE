@@ -173,7 +173,7 @@ class Applications(commands.Cog):
         else:
             await interaction.response.send_message(text, ephemeral=True)
 
-    async def _notify_applicant(self, app, embed: discord.Embed) -> str:
+    async def _get_user(self, app):
         guild = self._guild()
         member = await dh.fetch_member(guild, app["discord_user_id"]) if guild else None
         user = member or self.bot.get_user(app["discord_user_id"])
@@ -181,7 +181,13 @@ class Applications(commands.Cog):
             try:
                 user = await self.bot.fetch_user(app["discord_user_id"])
             except discord.HTTPException:
-                return " (couldn't reach the applicant)"
+                return None
+        return user
+
+    async def _notify_applicant(self, app, embed: discord.Embed) -> str:
+        user = await self._get_user(app)
+        if user is None:
+            return " (couldn't reach the applicant)"
         return "" if await dh.send_dm(user, embed) else " (the applicant has DMs closed; they can see it with /applicationstatus)"
 
     # ---------- buttons ----------
@@ -200,10 +206,16 @@ class Applications(commands.Cog):
         note = await self._notify_applicant(updated, embeds.base(
             "Application approved",
             f"Good news. Your identity has been approved (reference **{updated['reference_number']}**).\n\n"
-            "Next you'll be asked to read and agree to the club's Rules and Regulations.",
+            "Next, Reddie will show you the club's Rules and Regulations. You must agree to them to be admitted.",
             colour=discord.Colour.green(), thumb=embeds.reddie_thumb(self.db, "approved")))
         await self.refresh_review(updated["id"])
+        ident = self.bot.get_cog("Identification")
+        user = await self._get_user(updated)
+        if ident and user and not await ident.send_rules_prompt(user):
+            note += " (couldn't DM the rules; the applicant can run /verify to see them)"
         extra = ("\n" + "\n".join(problems)) if problems else ""
+        if ident and await ident.rules_are_placeholder():
+            extra += "\n⚠ The default placeholder rules are active. Publish the real rules with /rules publish."
         kind = "returning student" if returning else "new student"
         await self._tell(interaction, f"Approved {updated['reference_number']} ({kind}).{note}{extra}")
 
