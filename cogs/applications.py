@@ -5,11 +5,12 @@ import io
 import logging
 
 import discord
+from discord import app_commands
 from discord.ext import commands, tasks
 
 from integrations.id_vault import VaultError
 from security.audit import log_standalone
-from security.permissions import is_admin, resolve_admin_role_id
+from security.permissions import admin_only, is_admin, resolve_admin_role_id
 from security.validation import EXTENSIONS
 from services import application_service as svc
 from services import discord_helpers as dh
@@ -142,7 +143,7 @@ class Applications(commands.Cog):
                 log.exception("Could not edit review message")
                 return False
         admin_role = dh.config_id(self.db, "role.administrator")
-        ping = f"<@&{admin_role}> New application to review." if admin_role else None
+        ping = f"<@&{admin_role}> New application to review." if admin_role and self.bot.setting_on("ping_admins") else None
         try:
             message = await channel.send(content=ping, embed=embed, view=view,
                                          allowed_mentions=discord.AllowedMentions(roles=True))
@@ -155,7 +156,7 @@ class Applications(commands.Cog):
     async def refresh_review(self, app_id: int) -> None:
         await self.ensure_review_message(app_id)
 
-    # ---------- guards ----------
+    # ---------- guards and shared helpers ----------
     async def _guard(self, interaction: discord.Interaction):
         role_id = await self.db.arun(resolve_admin_role_id, self.bot)
         if not is_admin(interaction.user, role_id):
@@ -190,19 +191,11 @@ class Applications(commands.Cog):
             return " (couldn't reach the applicant)"
         return "" if await dh.send_dm(user, embed) else " (the applicant has DMs closed; they can see it with /applicationstatus)"
 
-    # ---------- buttons ----------
-    async def on_approve(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app is None:
-            return
-        await interaction.response.defer(ephemeral=True)
-        try:
-            updated, returning = await self.db.arun(svc.approve, self.db, app["id"], interaction.user.id,
-                                                    self.bot.config.id_photo_grace_hours)
-        except svc.ServiceError as exc:
-            return await self._tell(interaction, str(exc))
-        member = await dh.fetch_member(interaction.guild, updated["discord_user_id"])
-        problems = await dh.apply_roles(interaction.guild, member, self.db, add=("approved",), remove=("pending",))
+    # ---------- the decisions (used by buttons, slash commands and the dashboard) ----------
+    async def act_approve(self, guild, admin_id: int, app_id: int) -> str:
+        updated, returning = await self.db.arun(svc.approve, self.db, app_id, admin_id, self.bot.grace_hours())
+        member = await dh.fetch_member(guild, updated["discord_user_id"])
+        problems = await dh.apply_roles(guild, member, self.db, add=("approved",), remove=("pending",))
         note = await self._notify_applicant(updated, embeds.base(
             "Application approved",
             f"Good news. Your identity has been approved (reference **{updated['reference_number']}**).\n\n"
@@ -217,87 +210,47 @@ class Applications(commands.Cog):
         if ident and await ident.rules_are_placeholder():
             extra += "\n⚠ The default placeholder rules are active. Publish the real rules with /rules publish."
         kind = "returning student" if returning else "new student"
-        await self._tell(interaction, f"Approved {updated['reference_number']} ({kind}).{note}{extra}")
+        return f"Approved {updated['reference_number']} ({kind}).{note}{extra}"
 
-    async def on_reject(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app is None:
-            return
-        message_id = interaction.message.id
+    async def act_reject(self, guild, admin_id: int, app_id: int, reason: str) -> str:
+        updated = await self.db.arun(svc.reject, self.db, app_id, admin_id, reason, self.bot.grace_hours())
+        member = await dh.fetch_member(guild, updated["discord_user_id"])
+        problems = await dh.apply_roles(guild, member, self.db, add=("rejected",), remove=("pending",))
+        note = await self._notify_applicant(updated, embeds.base(
+            "Application not approved",
+            f"Your application **{updated['reference_number']}** was not approved.\n\n**Reason:** {reason}\n\n"
+            "You're welcome to apply again with **/verify**.", colour=embeds.DARK, thumb=embeds.reddie_thumb(self.db, "rejected")))
+        await self.refresh_review(updated["id"])
+        extra = ("\n" + "\n".join(problems)) if problems else ""
+        return f"Rejected {updated['reference_number']}.{note}{extra}"
 
-        async def done(modal_interaction: discord.Interaction, reason: str):
-            await modal_interaction.response.defer(ephemeral=True)
-            try:
-                updated = await self.db.arun(svc.reject, self.db, app["id"], modal_interaction.user.id, reason,
-                                             self.bot.config.id_photo_grace_hours)
-            except svc.ServiceError as exc:
-                return await self._tell(modal_interaction, str(exc))
-            member = await dh.fetch_member(modal_interaction.guild, updated["discord_user_id"])
-            problems = await dh.apply_roles(modal_interaction.guild, member, self.db, add=("rejected",), remove=("pending",))
-            note = await self._notify_applicant(updated, embeds.base(
-                "Application not approved",
-                f"Your application **{updated['reference_number']}** was not approved.\n\n**Reason:** {reason}\n\n"
-                "You're welcome to apply again with **/verify**.", colour=embeds.DARK,
-                thumb=embeds.reddie_thumb(self.db, "rejected")))
-            await self.refresh_review(updated["id"])
-            extra = ("\n" + "\n".join(problems)) if problems else ""
-            await self._tell(modal_interaction, f"Rejected {updated['reference_number']}.{note}{extra}")
+    async def act_info(self, guild, admin_id: int, app_id: int, text: str) -> str:
+        updated = await self.db.arun(svc.request_information, self.db, app_id, admin_id, text)
+        note = await self._notify_applicant(updated, embeds.base(
+            "More information needed",
+            f"An administrator needs a correction on application **{updated['reference_number']}**:\n\n> {text}\n\n"
+            "Run **/verify** to update your details (and **/submitid** if a new ID photo is needed).",
+            colour=discord.Colour.gold(), thumb=embeds.reddie_thumb(self.db, "request")))
+        await self.refresh_review(updated["id"])
+        return f"Asked the applicant for more information on {updated['reference_number']}.{note}"
 
-        await interaction.response.send_modal(ReasonModal("Reject application", "Reason (the applicant will see this)",
-                                                          "Why is this application being rejected?", done))
-
-    async def on_info(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app is None:
-            return
-
-        async def done(modal_interaction: discord.Interaction, text: str):
-            await modal_interaction.response.defer(ephemeral=True)
-            try:
-                updated = await self.db.arun(svc.request_information, self.db, app["id"], modal_interaction.user.id, text)
-            except svc.ServiceError as exc:
-                return await self._tell(modal_interaction, str(exc))
-            note = await self._notify_applicant(updated, embeds.base(
-                "More information needed",
-                f"An administrator needs a correction on application **{updated['reference_number']}**:\n\n> {text}\n\n"
-                "Run **/verify** to update your details (and **/submitid** if a new ID photo is needed).",
-                colour=discord.Colour.gold(), thumb=embeds.reddie_thumb(self.db, "request")))
-            await self.refresh_review(updated["id"])
-            await self._tell(modal_interaction, f"Asked the applicant for more information on {updated['reference_number']}.{note}")
-
-        await interaction.response.send_modal(ReasonModal("Request information", "What is missing or incorrect?",
-                                                          "Tell the applicant exactly what to fix.", done))
-
-    async def on_flag(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app is None:
-            return
-        message = interaction.message
-
-        async def done(modal_interaction: discord.Interaction, reason: str):
-            await modal_interaction.response.defer(ephemeral=True)
-            try:
-                updated = await self.db.arun(svc.flag, self.db, app["id"], modal_interaction.user.id, reason)
-            except svc.ServiceError as exc:
-                return await self._tell(modal_interaction, str(exc))
-            await self.refresh_review(updated["id"])
+    async def act_flag(self, guild, admin_id: int, app_id: int, reason: str) -> str:
+        updated = await self.db.arun(svc.flag, self.db, app_id, admin_id, reason)
+        await self.refresh_review(updated["id"])
+        channel = dh.get_channel(guild, self.db, "review")
+        if channel:
             admin_role = dh.config_id(self.db, "role.administrator")
+            ping = f"<@&{admin_role}> " if admin_role and self.bot.setting_on("ping_admins") else ""
             try:
-                await message.reply(
-                    f"{'<@&%d> ' % admin_role if admin_role else ''}Application **{updated['reference_number']}** was flagged by "
-                    f"{modal_interaction.user.mention}: {reason}\nIt stays restricted until an administrator reviews it.",
-                    allowed_mentions=discord.AllowedMentions(roles=True))
+                await channel.send(f"{ping}Application **{updated['reference_number']}** was flagged by <@{admin_id}>: {reason}\n"
+                                   "It stays restricted until an administrator reviews it.",
+                                   allowed_mentions=discord.AllowedMentions(roles=True))
             except discord.HTTPException:
                 log.exception("Could not post the flag notice")
-            await self._tell(modal_interaction, f"Flagged {updated['reference_number']} for investigation. The applicant was not rejected.")
+        return f"Flagged {updated['reference_number']} for investigation. The applicant was not rejected."
 
-        await interaction.response.send_modal(ReasonModal("Flag application", "Why does this need investigation?",
-                                                          "Visible to administrators only.", done))
-
-    async def on_view_id(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app is None:
-            return
+    async def send_id_photo(self, interaction: discord.Interaction, app) -> None:
+        """Private (ephemeral) viewing of the school ID photo; every view is logged."""
         await interaction.response.defer(ephemeral=True)
         doc = await self.db.arun(svc.get_stored_document, self.db, app["id"])
         if doc is None:
@@ -310,9 +263,91 @@ class Applications(commands.Cog):
         ext = EXTENSIONS.get(doc["mime_type"], "bin")
         await self.db.arun(log_standalone, self.db, "id_viewed", actor_id=interaction.user.id,
                            application_id=app["id"], details=f"viewed ID photo for {app['reference_number']}")
-        await interaction.followup.send(
-            content=f"School ID for **{app['reference_number']}** (visible only to you).",
-            file=discord.File(io.BytesIO(data), filename=f"{app['reference_number']}.{ext}"), ephemeral=True)
+        await interaction.followup.send(content=f"School ID for **{app['reference_number']}** (visible only to you).",
+                                        file=discord.File(io.BytesIO(data), filename=f"{app['reference_number']}.{ext}"), ephemeral=True)
+
+    # ---------- review-channel buttons ----------
+    async def _run(self, interaction, coro_factory) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await self._tell(interaction, await coro_factory())
+        except svc.ServiceError as exc:
+            await self._tell(interaction, str(exc))
+
+    async def on_approve(self, interaction: discord.Interaction):
+        app = await self._guard(interaction)
+        if app:
+            await self._run(interaction, lambda: self.act_approve(interaction.guild, interaction.user.id, app["id"]))
+
+    async def _modal_action(self, interaction, title, label, hint, action) -> None:
+        app = await self._guard(interaction)
+        if app is None:
+            return
+
+        async def done(modal_interaction: discord.Interaction, text: str):
+            await self._run(modal_interaction, lambda: action(modal_interaction.guild, modal_interaction.user.id, app["id"], text))
+
+        await interaction.response.send_modal(ReasonModal(title, label, hint, done))
+
+    async def on_reject(self, interaction):
+        await self._modal_action(interaction, "Reject application", "Reason (the applicant will see this)",
+                                 "Why is this application being rejected?", self.act_reject)
+
+    async def on_info(self, interaction):
+        await self._modal_action(interaction, "Request information", "What is missing or incorrect?",
+                                 "Tell the applicant exactly what to fix.", self.act_info)
+
+    async def on_flag(self, interaction):
+        await self._modal_action(interaction, "Flag application", "Why does this need investigation?",
+                                 "Visible to administrators only.", self.act_flag)
+
+    async def on_view_id(self, interaction: discord.Interaction):
+        app = await self._guard(interaction)
+        if app:
+            await self.send_id_photo(interaction, app)
+
+    # ---------- slash commands ----------
+    async def _by_reference(self, reference: str):
+        app = await self.db.arun(svc.get_by_reference, self.db, reference.strip().upper())
+        if app is None:
+            raise svc.ServiceError("No application has that reference number (it looks like APP-XXXXXXXX).")
+        return app
+
+    async def _command(self, interaction, reference, action, *args) -> None:
+        await interaction.response.defer(ephemeral=True)
+        try:
+            app = await self._by_reference(reference)
+            await interaction.followup.send(await action(interaction.guild, interaction.user.id, app["id"], *args), ephemeral=True)
+        except svc.ServiceError as exc:
+            await interaction.followup.send(str(exc), ephemeral=True)
+
+    @app_commands.command(name="approve", description="Approve an application by reference number (administrators only).")
+    @app_commands.describe(reference="Application reference, e.g. APP-K7M2Q9XA")
+    @app_commands.guild_only()
+    @admin_only()
+    async def approve_cmd(self, interaction: discord.Interaction, reference: str):
+        await self._command(interaction, reference, self.act_approve)
+
+    @app_commands.command(name="reject", description="Reject an application (administrators only).")
+    @app_commands.describe(reference="Application reference", reason="The applicant will see this reason")
+    @app_commands.guild_only()
+    @admin_only()
+    async def reject_cmd(self, interaction: discord.Interaction, reference: str, reason: str):
+        await self._command(interaction, reference, self.act_reject, reason)
+
+    @app_commands.command(name="requestinformation", description="Ask an applicant to correct something (administrators only).")
+    @app_commands.describe(reference="Application reference", message="What is missing or incorrect")
+    @app_commands.guild_only()
+    @admin_only()
+    async def info_cmd(self, interaction: discord.Interaction, reference: str, message: str):
+        await self._command(interaction, reference, self.act_info, message)
+
+    @app_commands.command(name="flag", description="Flag an application for investigation (administrators only).")
+    @app_commands.describe(reference="Application reference", reason="Visible to administrators only")
+    @app_commands.guild_only()
+    @admin_only()
+    async def flag_cmd(self, interaction: discord.Interaction, reference: str, reason: str):
+        await self._command(interaction, reference, self.act_flag, reason)
 
 
 async def setup(bot):

@@ -9,7 +9,7 @@ from discord.ext import commands
 
 from integrations.id_vault import VaultError
 from security.permissions import admin_only
-from security.validation import EXTENSIONS, FIELDS, MAX_IMAGE_BYTES, sniff_image, validate_registration, LABELS
+from security.validation import EXTENSIONS, FIELDS, MAX_IMAGE_BYTES, sniff_image, validate_registration
 from services import application_service as svc
 from services import discord_helpers as dh
 from ui import embeds
@@ -137,7 +137,7 @@ class Verification(commands.Cog):
             except discord.HTTPException:
                 log.exception("Could not post the welcome message")
         review = dh.get_channel(member.guild, self.db, "review")
-        if review:
+        if review and self.bot.setting_on("notify_join"):
             try:
                 await review.send(embed=embeds.base("New member joined", f"{member.mention} ({member.name}) joined the server.",
                                                     colour=embeds.DARK))
@@ -148,7 +148,7 @@ class Verification(commands.Cog):
     async def on_member_remove(self, member: discord.Member) -> None:
         if member.bot or member.guild.id != self.bot.config.discord_guild_id:
             return
-        cancelled = await self.db.arun(svc.record_leave, self.db, member.id, self.bot.config.id_photo_grace_hours)
+        cancelled = await self.db.arun(svc.record_leave, self.db, member.id, self.bot.grace_hours())
         apps = self.bot.get_cog("Applications")
         if cancelled and apps:
             await apps.refresh_review(cancelled["id"])
@@ -204,7 +204,7 @@ class Verification(commands.Cog):
             return await self.bot.get_cog("Identification").show_rules_here(interaction)
 
     async def _resume_draft(self, interaction, app) -> None:
-        cleaned, errors = validate_registration(_prefill(app), self.bot.config.school_email_domain)
+        cleaned, errors = validate_registration(_prefill(app), self.bot.email_domain())
         if errors:
             return await interaction.response.send_modal(RegistrationModal(self, _prefill(app)))
         doc = await self.db.arun(svc.get_stored_document, self.db, app["id"])
@@ -217,7 +217,7 @@ class Verification(commands.Cog):
     # ---------- registration form ----------
     async def handle_modal(self, interaction: discord.Interaction, values: dict) -> None:
         await interaction.response.defer(ephemeral=True)
-        cleaned, errors = validate_registration(values, self.bot.config.school_email_domain)
+        cleaned, errors = validate_registration(values, self.bot.email_domain())
         if errors:
             text = "\n".join(f"• {m}" for m in errors.values())
             return await interaction.followup.send(
@@ -244,7 +244,7 @@ class Verification(commands.Cog):
         app = await self.db.arun(svc.get_open_application, self.db, interaction.user.id)
         if app is None or app["status"] not in ("draft", "info_requested"):
             return await interaction.followup.send("You don't have an application waiting for an ID photo. Use **/verify** first.", ephemeral=True)
-        _, errors = validate_registration(_prefill(app), self.bot.config.school_email_domain)
+        _, errors = validate_registration(_prefill(app), self.bot.email_domain())
         if errors:
             return await interaction.followup.send("Your details need fixing first. Use **/verify**.", ephemeral=True)
         if photo.size > MAX_IMAGE_BYTES:
@@ -306,7 +306,7 @@ class Verification(commands.Cog):
         await interaction.response.defer()
         try:
             app = await self.db.arun(svc.cancel_application, self.db, app_id, interaction.user.id,
-                                     "Cancelled by the applicant", self.bot.config.id_photo_grace_hours)
+                                     "Cancelled by the applicant", self.bot.grace_hours())
         except svc.ServiceError as exc:
             return await interaction.edit_original_response(content=str(exc), embed=None, view=None)
         apps = self.bot.get_cog("Applications")

@@ -32,7 +32,8 @@ def test_all_twelve_required_tables_exist(db):
 
 def test_migrations_are_idempotent_and_versioned(db):
     assert db.migrate() == []
-    assert db.schema_version() == "003_phase2_applications.sql"
+    from database.database import MIGRATIONS_DIR
+    assert db.schema_version() == sorted(f.name for f in MIGRATIONS_DIR.glob("*.sql"))[-1]
 
 
 def test_migration_upgrades_existing_database(tmp_path):
@@ -45,7 +46,7 @@ def test_migration_upgrades_existing_database(tmp_path):
     assert src.migrate(only_first) == ["001_initial.sql"]
     with src.transaction() as c:
         add_student(c)
-    assert src.migrate() == ["002_sync_queue.sql", "003_phase2_applications.sql"]  # upgrade keeps data
+    assert src.migrate() == sorted(f.name for f in MIGRATIONS_DIR.glob("*.sql"))[1:]  # upgrade keeps data
     assert src.fetchone("SELECT COUNT(*) n FROM students")["n"] == 1
     src.close()
 

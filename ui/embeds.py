@@ -169,3 +169,39 @@ def profile(row, thumb=None) -> discord.Embed:
     e.add_field(name="School email", value=row["school_email"], inline=False)
     e.add_field(name="Rules accepted", value=row["rules_version"] or "—")
     return e
+
+
+def member_record(rec: dict, thumb=None) -> discord.Embed:
+    s, full = rec["student"], rec["full"]
+    e = base(f"Member record · {s['full_name']}", colour=STATUS_COLOUR.get("approved") if s["membership_status"] == "active" else DARK, thumb=thumb)
+    e.add_field(name="RED EYE ID", value=s["red_eye_id"] or "Not issued")
+    e.add_field(name="Membership", value=(s["membership_status"] or "none").title())
+    e.add_field(name="Student ID number", value=s["student_number"])
+    e.add_field(name="Grade / Section", value=f"{full['grade_level']} · {full['section']}")
+    e.add_field(name="Registered", value=ts(full["created_at"]))
+    e.add_field(name="School email", value=full["school_email"], inline=False)
+    accounts = "\n".join(f"<@{a['discord_user_id']}> ({a['username']})" + (" · left" if a["left_at"] else "") for a in rec["accounts"])
+    e.add_field(name="Discord account(s)", value=accounts or "—", inline=False)
+    apps = "\n".join(f"`{a['reference_number']}` · {STATUS_LABEL.get(a['status'], a['status'])}" for a in rec["applications"][:5])
+    e.add_field(name="Applications", value=apps or "—", inline=False)
+    hist = "\n".join(f"{h['previous_status'] or '—'} → **{h['new_status']}** · {ts(h['changed_at'])}"
+                     + (f" · {h['reason']}" if h["reason"] else "") for h in rec["history"][:5])
+    e.add_field(name="Status history", value=(hist or "—")[:1000], inline=False)
+    if rec["suspensions"]:
+        sus = "\n".join(f"{x['action']} by <@{x['admin_id']}> · {ts(x['created_at'])} · {x['reason'] or ''}" for x in rec["suspensions"][:3])
+        e.add_field(name="Suspensions / removals", value=sus[:1000], inline=False)
+    rules = next((r for r in rec["rules"] if r["decision"] == "agreed"), None)
+    e.add_field(name="Rules accepted", value=rules["rules_version"] if rules else "—")
+    return e
+
+
+def student_line(row) -> str:
+    discord_part = f" · <@{row['discord_user_id']}>" if row["discord_user_id"] else ""
+    return f"**{row['full_name']}** · {row['student_number']} · `{row['red_eye_id'] or 'no ID'}` · {(row['membership_status'] or 'none').title()}{discord_part}"
+
+
+def audit_line(row) -> str:
+    actor = f"<@{row['actor_discord_id']}>" if row["actor_discord_id"] else "system"
+    change = f" · {row['previous_status'] or '—'}→{row['new_status']}" if row["new_status"] else ""
+    reason = f" · “{row['reason'][:60]}”" if row["reason"] else ""
+    return f"`#{row['event_id']}` {ts(row['created_at'])} · **{row['event_type']}** · {actor}{change}{reason}"

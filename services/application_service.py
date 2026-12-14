@@ -154,6 +154,10 @@ def get_by_review_message(db: Database, message_id: int) -> sqlite3.Row | None:
     return db.fetchone("SELECT * FROM applications WHERE review_message_id = ?", (message_id,))
 
 
+def get_by_reference(db: Database, reference: str) -> sqlite3.Row | None:
+    return db.fetchone("SELECT * FROM applications WHERE reference_number = ?", (reference,))
+
+
 def get_open_application(db: Database, user_id: int) -> sqlite3.Row | None:
     return db.fetchone(f"SELECT * FROM applications WHERE discord_user_id=? AND status IN ({_OPEN_SQL})", (user_id,))
 

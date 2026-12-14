@@ -12,7 +12,8 @@ from config import Config, ConfigError, load_config
 from database.database import Database
 from integrations.id_vault import IdVault, load_or_create_key
 
-COGS = ["cogs.setup", "cogs.verification", "cogs.applications", "cogs.identification"]
+COGS = ["cogs.setup", "cogs.verification", "cogs.applications", "cogs.identification", "cogs.members",
+        "cogs.dashboard", "cogs.administration", "cogs.help"]
 
 
 class RedactingFilter(logging.Filter):
@@ -44,6 +45,21 @@ class RedEyeBot(commands.Bot):
                 "ID_ENCRYPTION_KEY is not set; using a locally generated key file. Set the secret for real use.")
         self.vault = IdVault(data_dir / "id_uploads", key)
         self.tree.on_error = self.on_app_command_error
+
+    # Settings an administrator can change with /systemsettings override the environment defaults.
+    def grace_hours(self) -> int:
+        raw = self.db.get_config("setting.photo_grace_hours")
+        return int(raw) if raw and raw.isdigit() else self.config.id_photo_grace_hours
+
+    def email_domain(self) -> str | None:
+        raw = self.db.get_config("setting.email_domain")
+        if raw is None:
+            return self.config.school_email_domain
+        return None if raw in ("", "none") else raw
+
+    def setting_on(self, name: str, default: bool = True) -> bool:
+        raw = self.db.get_config(f"setting.{name}")
+        return default if raw is None else raw == "on"
 
     async def setup_hook(self) -> None:
         applied = await self.db.arun(self.db.migrate)
