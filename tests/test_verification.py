@@ -67,10 +67,10 @@ def test_saving_again_updates_same_draft(db):
     assert again["id"] == first["id"] and again["section"] == "New"
 
 
-def test_cannot_submit_without_photo_or_details(db):
+def test_submitting_needs_no_photo(db):
     app = make_app(db, with_photo=False)
-    with pytest.raises(NotReady):
-        svc.submit_application(db, app["id"], 111)
+    result = svc.submit_application(db, app["id"], 111)
+    assert result.application["status"] == "pending"
 
 
 def test_submit_records_everything(db):

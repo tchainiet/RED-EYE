@@ -184,6 +184,21 @@ class Database:
         except Exception:
             log.exception("Could not record backup history")
 
+    def last_backup_at(self) -> str | None:
+        row = self.fetchone("SELECT created_at FROM backup_history WHERE status='ok' ORDER BY id DESC LIMIT 1")
+        return row["created_at"] if row else None
+
+    def backup_if_due(self, reason: str = "automatic backup", max_age_hours: int = 20, keep: int = 14) -> Path | None:
+        """Back up unless a good backup already exists from the last few hours (so restarts never churn old backups)."""
+        last = self.last_backup_at()
+        if last:
+            age = datetime.now(timezone.utc) - datetime.fromisoformat(last)
+            if age.total_seconds() < max_age_hours * 3600:
+                return None
+        path = self.backup(reason=reason)
+        self.prune_backups(keep)
+        return path
+
     def list_backups(self) -> list[Path]:
         if not self.backup_dir.exists():
             return []
@@ -217,6 +232,29 @@ class Database:
                 self.connect()
             self.migrate()  # bring an older backup up to the current schema
             return safety
+
+
+REQUIRED_TABLES = ("students", "applications", "audit_logs", "schema_migrations", "system_config")
+
+
+def describe_backup(path: Path) -> dict:
+    """Open a backup read-only and report what's in it; refuses anything that isn't a healthy RED EYE database."""
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            if conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise DatabaseError("That file is damaged (it failed its integrity check).")
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not set(REQUIRED_TABLES) <= tables:
+                raise DatabaseError("That file is a database, but not a RED EYE backup.")
+            one = lambda q: conn.execute(q).fetchone()[0]  # noqa: E731
+            return {"students": one("SELECT COUNT(*) FROM students"), "applications": one("SELECT COUNT(*) FROM applications"),
+                    "events": one("SELECT COUNT(*) FROM audit_logs"), "last_event": one("SELECT MAX(created_at) FROM audit_logs"),
+                    "schema": one("SELECT MAX(name) FROM schema_migrations")}
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise DatabaseError("That file is not a readable RED EYE backup.") from exc
 
 
 def _backup_is_valid(path: Path) -> bool:

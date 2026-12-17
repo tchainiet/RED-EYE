@@ -1,19 +1,16 @@
-"""Administrator side: review channel, decision buttons, ID photo viewing, photo cleanup."""
+"""Administrator side: review channel, decision buttons, and cleanup of old stored files."""
 from __future__ import annotations
 
-import io
 import logging
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from integrations.id_vault import VaultError
-from security.audit import log_standalone
 from security.permissions import admin_only, is_admin, resolve_admin_role_id
-from security.validation import EXTENSIONS
 from services import application_service as svc
 from services import discord_helpers as dh
+from services import photo_service as psvc
 from ui import embeds
 
 log = logging.getLogger("redeye.applications")
@@ -58,20 +55,16 @@ class ReviewView(discord.ui.View):
     async def flag(self, interaction, button):
         await interaction.client.get_cog("Applications").on_flag(interaction)
 
-    @discord.ui.button(label="VIEW SCHOOL ID", style=discord.ButtonStyle.secondary, custom_id="redeye:rv:viewid")
-    async def viewid(self, interaction, button):
-        await interaction.client.get_cog("Applications").on_view_id(interaction)
 
-
-class DecidedView(discord.ui.View):
-    """Shown once a decision is made: only the ID viewer remains."""
+class LegacyIdView(discord.ui.View):
+    """Old review messages (from before school ID photos were removed) still carry this button."""
 
     def __init__(self):
         super().__init__(timeout=None)
 
     @discord.ui.button(label="VIEW SCHOOL ID", style=discord.ButtonStyle.secondary, custom_id="redeye:rv:viewid")
     async def viewid(self, interaction, button):
-        await interaction.client.get_cog("Applications").on_view_id(interaction)
+        await interaction.response.send_message("School ID photos are no longer collected, so there is nothing to view.", ephemeral=True)
 
 
 class Applications(commands.Cog):
@@ -85,6 +78,7 @@ class Applications(commands.Cog):
 
     async def cog_load(self) -> None:
         self.bot.add_view(ReviewView())
+        self.bot.add_view(LegacyIdView())
         self.sweep.start()
 
     async def cog_unload(self) -> None:
@@ -95,10 +89,11 @@ class Applications(commands.Cog):
     async def sweep(self):
         try:
             count = await self.db.arun(svc.sweep_expired_documents, self.db, self.bot.vault)
+            count += await self.db.arun(psvc.sweep_member_photos, self.db, self.bot.vault)
             if count:
-                log.info("Deleted %s expired ID photo(s)", count)
+                log.info("Deleted %s stored photo file(s)", count)
         except Exception:  # noqa: BLE001
-            log.exception("ID photo cleanup failed; will retry")
+            log.exception("Photo cleanup failed; will retry")
 
     @sweep.before_loop
     async def _before_sweep(self):
@@ -120,10 +115,9 @@ class Applications(commands.Cog):
     async def _render(self, app_id: int):
         app = await self.db.arun(svc.get_application, self.db, app_id)
         revs = await self.db.arun(svc.revision_count, self.db, app_id)
-        doc = await self.db.arun(svc.get_document, self.db, app_id)
-        embed = embeds.review_embed(app, revisions=revs, doc_status=doc["status"] if doc else None)
+        embed = embeds.review_embed(app, revisions=revs)
         open_review = app["status"] in ("pending", "flagged", "info_requested")
-        return app, embed, (ReviewView() if open_review else DecidedView())
+        return app, embed, (ReviewView() if open_review else None)
 
     async def ensure_review_message(self, app_id: int) -> bool:
         guild = self._guild()
@@ -199,8 +193,8 @@ class Applications(commands.Cog):
         note = await self._notify_applicant(updated, embeds.base(
             "Application approved",
             f"Good news. Your identity has been approved (reference **{updated['reference_number']}**).\n\n"
-            "Next, Reddie will show you the club's Rules and Regulations. You must agree to them to be admitted.",
-            colour=discord.Colour.green(), thumb=embeds.reddie_thumb(self.db, "approved")))
+            "Next, you'll be shown the club's Rules and Regulations. You must agree to them to be admitted.",
+            colour=discord.Colour.green(), thumb=None))
         await self.refresh_review(updated["id"])
         ident = self.bot.get_cog("Identification")
         user = await self._get_user(updated)
@@ -219,7 +213,7 @@ class Applications(commands.Cog):
         note = await self._notify_applicant(updated, embeds.base(
             "Application not approved",
             f"Your application **{updated['reference_number']}** was not approved.\n\n**Reason:** {reason}\n\n"
-            "You're welcome to apply again with **/verify**.", colour=embeds.DARK, thumb=embeds.reddie_thumb(self.db, "rejected")))
+            "You're welcome to apply again with **/verify**.", colour=embeds.DARK, thumb=None))
         await self.refresh_review(updated["id"])
         extra = ("\n" + "\n".join(problems)) if problems else ""
         return f"Rejected {updated['reference_number']}.{note}{extra}"
@@ -229,8 +223,8 @@ class Applications(commands.Cog):
         note = await self._notify_applicant(updated, embeds.base(
             "More information needed",
             f"An administrator needs a correction on application **{updated['reference_number']}**:\n\n> {text}\n\n"
-            "Run **/verify** to update your details (and **/submitid** if a new ID photo is needed).",
-            colour=discord.Colour.gold(), thumb=embeds.reddie_thumb(self.db, "request")))
+            "Run **/verify** to update your details.",
+            colour=discord.Colour.gold(), thumb=None))
         await self.refresh_review(updated["id"])
         return f"Asked the applicant for more information on {updated['reference_number']}.{note}"
 
@@ -248,23 +242,6 @@ class Applications(commands.Cog):
             except discord.HTTPException:
                 log.exception("Could not post the flag notice")
         return f"Flagged {updated['reference_number']} for investigation. The applicant was not rejected."
-
-    async def send_id_photo(self, interaction: discord.Interaction, app) -> None:
-        """Private (ephemeral) viewing of the school ID photo; every view is logged."""
-        await interaction.response.defer(ephemeral=True)
-        doc = await self.db.arun(svc.get_stored_document, self.db, app["id"])
-        if doc is None:
-            return await self._tell(interaction, "The school ID photo has been deleted according to the retention rule (or was never stored).")
-        try:
-            data = await self.db.arun(self.bot.vault.load, doc["local_path"])
-        except VaultError as exc:
-            log.error("Could not read ID photo for %s: %s", app["reference_number"], exc)
-            return await self._tell(interaction, f"I couldn't open the stored photo: {exc}")
-        ext = EXTENSIONS.get(doc["mime_type"], "bin")
-        await self.db.arun(log_standalone, self.db, "id_viewed", actor_id=interaction.user.id,
-                           application_id=app["id"], details=f"viewed ID photo for {app['reference_number']}")
-        await interaction.followup.send(content=f"School ID for **{app['reference_number']}** (visible only to you).",
-                                        file=discord.File(io.BytesIO(data), filename=f"{app['reference_number']}.{ext}"), ephemeral=True)
 
     # ---------- review-channel buttons ----------
     async def _run(self, interaction, coro_factory) -> None:
@@ -300,11 +277,6 @@ class Applications(commands.Cog):
     async def on_flag(self, interaction):
         await self._modal_action(interaction, "Flag application", "Why does this need investigation?",
                                  "Visible to administrators only.", self.act_flag)
-
-    async def on_view_id(self, interaction: discord.Interaction):
-        app = await self._guard(interaction)
-        if app:
-            await self.send_id_photo(interaction, app)
 
     # ---------- slash commands ----------
     async def _by_reference(self, reference: str):

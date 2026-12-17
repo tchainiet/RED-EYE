@@ -43,14 +43,44 @@ class Config:
     id_encryption_key: str | None
     school_email_domain: str | None
     log_level: str
+    on_railway: bool = False
+    volume_mount: Path | None = None
+    allow_ephemeral: bool = False
 
     @property
     def google_enabled(self) -> bool:
         return bool(self.google_service_account_json and self.google_drive_folder_id)
 
+    @property
+    def data_dir(self) -> Path:
+        return self.database_path.parent
+
+    def hosting_problem(self) -> str | None:
+        """On a cloud host, refuse to run without a saved disk: the student registry would vanish on redeploy."""
+        if not self.on_railway or self.allow_ephemeral:
+            return None
+        if self.volume_mount is None:
+            return ("No Volume is attached to this service, so the student records would be deleted at every redeploy. "
+                    "Attach a Volume mounted at /data (see DEPLOY.md), then redeploy.")
+        try:
+            self.database_path.resolve().relative_to(self.volume_mount.resolve())
+        except ValueError:
+            return (f"DATABASE_PATH points outside the Volume ({self.volume_mount}), so records would not be saved. "
+                    "Remove the DATABASE_PATH variable, or point it inside the Volume.")
+        return None
+
     def secrets(self) -> list[str]:
         """Values that must never appear in logs."""
         return [s for s in (self.discord_token, self.google_service_account_json, self.id_encryption_key) if s]
+
+
+def _database_path(env: dict) -> Path:
+    """Explicit DATABASE_PATH wins; on Railway with a Volume the database lives on the Volume automatically."""
+    explicit = (env.get("DATABASE_PATH") or "").strip()
+    if explicit:
+        return Path(explicit)
+    mount = (env.get("RAILWAY_VOLUME_MOUNT_PATH") or "").strip()
+    return Path(mount) / "redeye.db" if mount else Path("data/redeye.db")
 
 
 def load_config(env: dict | None = None) -> Config:
@@ -75,7 +105,7 @@ def load_config(env: dict | None = None) -> Config:
         discord_token=token,
         discord_guild_id=guild_id,
         discord_client_id=_int_or_none("DISCORD_CLIENT_ID", env),
-        database_path=Path((env.get("DATABASE_PATH") or "data/redeye.db").strip()),
+        database_path=_database_path(env),
         google_service_account_json=(env.get("GOOGLE_SERVICE_ACCOUNT_JSON") or "").strip() or None,
         google_drive_folder_id=(env.get("GOOGLE_DRIVE_FOLDER_ID") or "").strip() or None,
         google_sheets_id=(env.get("GOOGLE_SHEETS_ID") or "").strip() or None,
@@ -86,4 +116,7 @@ def load_config(env: dict | None = None) -> Config:
         id_encryption_key=(env.get("ID_ENCRYPTION_KEY") or "").strip() or None,
         school_email_domain=((env.get("SCHOOL_EMAIL_DOMAIN") or "").strip().lstrip("@").lower() or None),
         log_level=(env.get("LOG_LEVEL") or "INFO").strip().upper(),
+        on_railway=bool((env.get("RAILWAY_PROJECT_ID") or env.get("RAILWAY_SERVICE_ID") or "").strip()),
+        volume_mount=Path(env["RAILWAY_VOLUME_MOUNT_PATH"]) if (env.get("RAILWAY_VOLUME_MOUNT_PATH") or "").strip() else None,
+        allow_ephemeral=(env.get("ALLOW_EPHEMERAL_STORAGE") or "").strip() == "1",
     )

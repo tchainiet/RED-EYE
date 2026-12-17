@@ -1,14 +1,16 @@
-"""Consistent RED EYE / Reddie message designs."""
+"""Consistent RED EYE message designs. The club name comes from the settings, so it can change at any time."""
 from __future__ import annotations
 
 from datetime import datetime
 
 import discord
 
+from services import branding
+
 RED = discord.Colour.from_rgb(200, 16, 46)
 DARK = discord.Colour.from_rgb(40, 40, 40)
 GREY = discord.Colour.from_rgb(120, 120, 120)
-FOOTER = "RED EYE · The Red Pin Club"
+_db = None  # set once at startup so messages can read the club name
 
 STATUS_LABEL = {
     "draft": "Draft (not submitted)", "pending": "Pending review", "info_requested": "Information requested",
@@ -22,17 +24,25 @@ STATUS_COLOUR = {
 }
 
 
-def reddie_thumb(db, expression: str = "default") -> str | None:
-    """Administrators can set reddie.<expression> image URLs; None means no image yet (placeholder)."""
-    return db.get_config(f"reddie.{expression}") or db.get_config("reddie.default")
+def configure(db) -> None:
+    global _db
+    _db = db
+
+
+def club_name() -> str:
+    return branding.club_name(_db)
+
+
+def footer_text() -> str:
+    return f"RED EYE · {club_name()}"
 
 
 def base(title: str, description: str | None = None, *, colour=RED, thumb: str | None = None) -> discord.Embed:
     embed = discord.Embed(title=title, description=description, colour=colour)
-    embed.set_author(name="Reddie · RED EYE")
+    embed.set_author(name="RED EYE")
     if thumb:
         embed.set_thumbnail(url=thumb)
-    embed.set_footer(text=FOOTER)
+    embed.set_footer(text=footer_text())
     return embed
 
 
@@ -43,39 +53,21 @@ def ts(iso: str | None) -> str:
 
 
 def welcome(thumb=None) -> discord.Embed:
-    return base(
-        "Welcome to The Red Pin Club",
-        "Hi, I'm Reddie. Before you can enter the club, RED EYE has to confirm that you are a student. "
-        "It takes about five minutes.\n\n"
-        "**1.** Register your details\n**2.** Upload a photo of your school ID\n**3.** An administrator reviews it\n"
-        "**4.** Agree to the Rules and Regulations\n**5.** Receive your RED EYE ID\n\n"
-        "**Privacy:** your school ID photo is seen only by RED EYE administrators and is deleted shortly after "
-        "your application is decided.",
-        thumb=thumb)
-
-
-def upload_instructions(app, thumb=None) -> discord.Embed:
-    return base(
-        "Step 2 of 3 · Upload your school ID",
-        f"Thanks, {app['full_name']}. Your details are saved (reference **{app['reference_number']}**).\n\n"
-        "Now type **/submitid** and attach a clear photo of the **front of your school ID**. "
-        "Make sure your name and ID number are readable.\n\n"
-        "Only you can see that command and your photo while you send it.", thumb=thumb)
+    return base(branding.render(_db, branding.get(_db, "welcome_title")),
+                branding.render(_db, branding.get(_db, "welcome_message")), thumb=thumb)
 
 
 def summary(app, thumb=None) -> discord.Embed:
-    e = base("Step 3 of 3 · Check and submit",
-             "Please check everything. When it's right, tap **Submit application**.", thumb=thumb)
+    e = base("Step 2 of 2 · Check and submit", "Please check everything. When it's right, tap **Submit application**.", thumb=thumb)
     e.add_field(name="Full legal name", value=app["full_name"], inline=False)
     e.add_field(name="Student ID number", value=app["student_number"])
     e.add_field(name="Grade / Section", value=f"{app['grade_level']} · {app['section']}")
     e.add_field(name="School email", value=app["school_email"], inline=False)
-    e.add_field(name="School ID photo", value="Received ✔", inline=False)
     e.add_field(name="Reference", value=app["reference_number"])
     return e
 
 
-def review_embed(app, *, revisions: int = 0, doc_status: str | None = None) -> discord.Embed:
+def review_embed(app, *, revisions: int = 0) -> discord.Embed:
     status = app["status"]
     e = discord.Embed(title=f"Application {app['reference_number']}", colour=STATUS_COLOUR.get(status, RED))
     e.set_author(name="RED EYE · Administrative review")
@@ -87,9 +79,6 @@ def review_embed(app, *, revisions: int = 0, doc_status: str | None = None) -> d
     e.add_field(name="Discord user ID", value=str(app["discord_user_id"]))
     e.add_field(name="Submitted", value=ts(app["submitted_at"]))
     e.add_field(name="Status", value=STATUS_LABEL.get(status, status))
-    photo = {"stored": "Stored (admin view only)", "deleted": "Deleted per retention rule",
-             "delete_failed": "Deletion pending", None: "None on file"}.get(doc_status, doc_status)
-    e.add_field(name="School ID photo", value=photo)
     if revisions:
         e.add_field(name="Revisions", value=f"{revisions} earlier version(s) kept in history")
     if app["flag_reason"] and status == "flagged":
@@ -102,7 +91,7 @@ def review_embed(app, *, revisions: int = 0, doc_status: str | None = None) -> d
         e.add_field(name="Reason", value=app["decision_reason"], inline=False)
     if status == "cancelled" and app["decision_reason"]:
         e.add_field(name="Cancelled", value=app["decision_reason"], inline=False)
-    e.set_footer(text=FOOTER)
+    e.set_footer(text=footer_text())
     return e
 
 
@@ -132,10 +121,10 @@ def student_status(app, thumb=None) -> discord.Embed:
 
 def rules_embed(rules, thumb=None, intro: str | None = None) -> discord.Embed:
     e = discord.Embed(title="Rules and Regulations", description=(intro + "\n\n" if intro else "") + rules["content"], colour=RED)
-    e.set_author(name="Reddie · RED EYE")
+    e.set_author(name="RED EYE")
     if thumb:
         e.set_thumbnail(url=thumb)
-    e.set_footer(text=f"{FOOTER} · Rules and Regulations {rules['version']}")
+    e.set_footer(text=f"{footer_text()} · Rules and Regulations {rules['version']}")
     return e
 
 
@@ -150,12 +139,13 @@ def rules_version_from_message(message) -> str | None:
 
 
 def admitted(red_eye_id: str, new_id: bool, version: str, thumb=None) -> discord.Embed:
-    e = base("Welcome to The Red Pin Club",
+    e = base(f"Welcome to {club_name()}",
              "You're verified. " + ("Your RED EYE ID has been issued." if new_id else "Welcome back. Your original RED EYE ID has been restored."),
              colour=discord.Colour.green(), thumb=thumb)
     e.add_field(name="Your RED EYE ID", value=f"**{red_eye_id}**")
     e.add_field(name="Rules accepted", value=version)
-    e.add_field(name="Keep in mind", value="Your ID stays the same for as long as you're a member. Use **/myid** any time to see it.", inline=False)
+    e.add_field(name="Next step: your member ID card", value="Type **/idcard** and attach a clear photo of yourself, facing the camera. "
+                "Your RED EYE ID stays the same for as long as you're a member; **/myid** shows it any time.", inline=False)
     return e
 
 

@@ -1,4 +1,7 @@
 discord.py>=2.4,<3
 python-dotenv>=1.0
 cryptography>=42
+Pillow>=10.4
+python-barcode>=0.15
+tzdata>=2024.1
 pytest>=8.0

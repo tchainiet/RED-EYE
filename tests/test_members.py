@@ -211,15 +211,14 @@ def test_export_blocks_formula_injection(db):
 
 # ---------- settings ----------
 @pytest.mark.parametrize("name,value,expected", [
-    ("photo_grace_hours", "48", "48"), ("email_domain", "@School.edu.ph", "school.edu.ph"), ("email_domain", "none", "none"),
+    ("email_domain", "@School.edu.ph", "school.edu.ph"), ("email_domain", "none", "none"),
     ("notify_join", "OFF", "off"), ("google_sheets_id", "1AbC-dEf_ghIjKlMnOp", "1AbC-dEf_ghIjKlMnOp"), ("google_sheets_id", "none", ""),
 ])
 def test_option_normalization(name, value, expected):
     assert ssvc.normalize_option(name, value) == expected
 
 
-@pytest.mark.parametrize("name,value", [("photo_grace_hours", "-1"), ("photo_grace_hours", "9999"), ("photo_grace_hours", "abc"),
-                                        ("email_domain", "not a domain"), ("notify_join", "maybe"), ("google_drive_folder", "bad id!"),
+@pytest.mark.parametrize("name,value", [("email_domain", "not a domain"), ("notify_join", "maybe"), ("google_drive_folder", "bad id!"),
                                         ("nonsense", "x")])
 def test_bad_options_rejected(name, value):
     with pytest.raises(ServiceError):
@@ -227,15 +226,9 @@ def test_bad_options_rejected(name, value):
 
 
 def test_settings_are_saved_and_audited(db):
-    ssvc.set_option(db, 900, "photo_grace_hours", "72")
-    assert db.get_config("setting.photo_grace_hours") == "72"
+    ssvc.set_option(db, 900, "notify_join", "off")
+    assert db.get_config("setting.notify_join") == "off"
     ssvc.set_channel(db, 900, "review", 555)
     ssvc.set_role(db, 900, "member", 777)
     assert db.get_config("channel.review") == "555" and db.get_config("role.member") == "777"
-    assert ssvc.set_reddie_image(db, 900, "welcome", "https://example.com/reddie.png") == "https://example.com/reddie.png"
-    for bad in ("http://insecure.com/a.png", "javascript:alert(1)", "https://a b.com/x.png"):
-        with pytest.raises(ServiceError):
-            ssvc.set_reddie_image(db, 900, "welcome", bad)
-    with pytest.raises(ServiceError):
-        ssvc.set_reddie_image(db, 900, "angry", "https://example.com/a.png")
-    assert db.fetchone("SELECT COUNT(*) n FROM audit_logs WHERE event_type='settings_changed'")["n"] == 4
+    assert db.fetchone("SELECT COUNT(*) n FROM audit_logs WHERE event_type='settings_changed'")["n"] == 3

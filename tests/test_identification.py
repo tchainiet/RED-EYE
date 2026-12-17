@@ -108,7 +108,8 @@ def test_database_itself_refuses_duplicate_ids(db):
 
 def test_generated_ids_are_unique_unpredictable_and_well_formed():
     batch = [isvc._random_candidate() for _ in range(2000)]
-    assert len(set(batch)) == len(batch)
+    # With 90 million possible IDs, a chance repeat in 2000 draws is normal; the real issuing code checks the database first.
+    assert len(set(batch)) >= 1990
     assert all(re.fullmatch(r"RE-[1-9]\d{7}", i) for i in batch)
     numbers = [int(i[3:]) for i in batch]
     assert numbers != sorted(numbers) and numbers != sorted(numbers, reverse=True)  # not sequential

@@ -243,10 +243,6 @@ def submit_application(db: Database, app_id: int, user_id: int) -> SubmitResult:
             raise ServiceError("This application has already been submitted.")
         if any(not app[f] for f in FIELDS):
             raise NotReady("your details")
-        doc = conn.execute("SELECT id FROM application_documents WHERE application_id=? AND status='stored' "
-                           "AND delete_after IS NULL", (app_id,)).fetchone()
-        if doc is None:
-            raise NotReady("your school ID photo")
         resubmission = app["status"] == "info_requested"
         reason = _duplicate_reason(conn, app)
         new_status = "flagged" if reason else "pending"

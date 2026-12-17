@@ -1,0 +1,14 @@
+{
+  "template": "template.png",
+  "timezone": "Asia/Manila",
+  "title": {"cover": [208, 44, 700, 100], "x": 213, "baselines": [68, 94], "single_baseline": 80,
+            "size": 24, "min_size": 14, "max_width": 440, "color": [20, 20, 20]},
+  "name": {"cover": [146, 136, 330, 190], "x": 152, "baseline": 178, "size": 46, "min_size": 22,
+           "max_width": 820, "color": [255, 255, 255]},
+  "role": {"cover": [146, 192, 300, 226], "x": 152, "baseline": 219, "size": 30, "min_size": 18,
+           "max_width": 600, "color": [255, 255, 255]},
+  "fields": {"id_no": 327, "email": 362, "join_date": 396, "verified": 431},
+  "field_style": {"x": 288, "size": 25, "min_size": 13, "max_width": 335, "color": [20, 20, 20]},
+  "photo": {"box": [639, 271, 944, 547], "centering": [0.5, 0.4]},
+  "barcode": {"cover": [138, 466, 470, 558], "x": 145, "y": 473, "height": 77, "module_px": 2}
+}

@@ -208,7 +208,7 @@ def decline_current_rules(db: Database, user_id: int, shown_version: str | None 
 def get_profile(db: Database, user_id: int):
     """Only ever called with the requesting person's own Discord ID."""
     return db.fetchone(
-        "SELECT s.full_name, s.student_number, s.grade_level, s.section, s.school_email, s.membership_status, "
+        "SELECT s.id AS student_id, s.full_name, s.student_number, s.grade_level, s.section, s.school_email, s.membership_status, "
         "r.red_eye_id, r.issued_at, "
         "(SELECT ra.rules_version FROM rules_acceptances ra WHERE ra.student_id = s.id AND ra.decision='agreed' "
         " ORDER BY ra.id DESC LIMIT 1) AS rules_version "

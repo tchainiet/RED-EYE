@@ -64,7 +64,7 @@ class Identification(commands.Cog):
         self.bot.add_view(RulesView())
 
     def thumb(self, expression="default"):
-        return embeds.reddie_thumb(self.db, expression)
+        return None
 
     def _guild(self):
         return self.bot.get_guild(self.bot.config.discord_guild_id)

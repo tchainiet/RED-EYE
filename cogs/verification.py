@@ -1,4 +1,4 @@
-"""Student side: server entry, registration, school ID upload, submission."""
+"""Student side: server entry, registration and submission."""
 from __future__ import annotations
 
 import logging
@@ -7,11 +7,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from integrations.id_vault import VaultError
 from security.permissions import admin_only
-from security.validation import EXTENSIONS, FIELDS, MAX_IMAGE_BYTES, sniff_image, validate_registration
+from security.validation import FIELDS, validate_registration
 from services import application_service as svc
 from services import discord_helpers as dh
+from services import identification_service as isvc
 from ui import embeds
 
 log = logging.getLogger("redeye.verification")
@@ -28,7 +28,7 @@ class RegistrationModal(discord.ui.Modal):
         self.cog = cog
         self.inputs = {
             "full_name": discord.ui.TextInput(label="Full legal name", default=p.get("full_name"), max_length=100,
-                                              placeholder="As written on your school ID"),
+                                              placeholder="Your full name as registered at school"),
             "student_number": discord.ui.TextInput(label="Student ID number", default=p.get("student_number"), max_length=20),
             "grade_level": discord.ui.TextInput(label="Grade level", default=p.get("grade_level"), max_length=30,
                                                 placeholder="e.g. Grade 10"),
@@ -99,7 +99,7 @@ class Verification(commands.Cog):
         return self.bot.db
 
     def thumb(self, expression="default"):
-        return embeds.reddie_thumb(self.db, expression)
+        return None
 
     async def reply(self, interaction: discord.Interaction, **kwargs) -> None:
         kwargs.setdefault("ephemeral", True)
@@ -179,9 +179,19 @@ class Verification(commands.Cog):
     async def begin(self, interaction: discord.Interaction) -> None:
         if await self._not_ready(interaction):
             return
+        # Membership is decided by the database, not by a Discord role (roles can be left over after a removal).
+        profile = await self.db.arun(isvc.get_profile, self.db, interaction.user.id)
+        status = profile["membership_status"] if profile else None
         member_role = dh.get_role(interaction.guild, self.db, "member")
-        if member_role and member_role in getattr(interaction.user, "roles", []):
+        has_role = bool(member_role and member_role in getattr(interaction.user, "roles", []))
+        if status == "active":
             return await self.reply(interaction, content="You're already a verified Red Pin Club member.")
+        if status == "suspended":
+            return await self.reply(interaction, content="Your membership is currently suspended. Please contact an administrator.")
+        if has_role and profile is None:
+            return await self.reply(interaction, content="You already have member access (an administrator gave it to you directly).")
+        if has_role:  # left over from a removed or cancelled membership: clean it up and let them register again
+            await dh.apply_roles(interaction.guild, interaction.user, self.db, remove=("member",))
         app = await self.db.arun(svc.get_open_application, self.db, interaction.user.id)
         if app is None:
             return await interaction.response.send_modal(RegistrationModal(self))
@@ -191,8 +201,7 @@ class Verification(commands.Cog):
         if status == "info_requested":
             embed = embeds.base("More information needed",
                                 f"An administrator needs you to fix something on application **{app['reference_number']}**:\n\n"
-                                f"> {app['info_request']}\n\nTap the button to update your details"
-                                " (you can upload a new ID photo afterwards with **/submitid** if needed).",
+                                f"> {app['info_request']}\n\nTap the button to update your details.",
                                 colour=discord.Colour.gold(), thumb=self.thumb("request"))
             return await self.reply(interaction, embed=embed, view=EditDetailsView(self, _prefill(app), "Update application"))
         if status in ("pending", "flagged"):
@@ -207,10 +216,6 @@ class Verification(commands.Cog):
         cleaned, errors = validate_registration(_prefill(app), self.bot.email_domain())
         if errors:
             return await interaction.response.send_modal(RegistrationModal(self, _prefill(app)))
-        doc = await self.db.arun(svc.get_stored_document, self.db, app["id"])
-        if doc is None:
-            return await self.reply(interaction, embed=embeds.upload_instructions(app, self.thumb("upload")),
-                                    view=EditDetailsView(self, _prefill(app)))
         await self.reply(interaction, embed=embeds.summary(app, self.thumb("review")),
                          view=SubmitView(self, app["id"], _prefill(app)))
 
@@ -227,46 +232,6 @@ class Verification(commands.Cog):
             app = await self.db.arun(svc.save_details, self.db, interaction.user.id, interaction.user.name, cleaned)
         except svc.ServiceError as exc:
             return await interaction.followup.send(content=str(exc), ephemeral=True)
-        doc = await self.db.arun(svc.get_stored_document, self.db, app["id"])
-        if doc is not None and app["status"] in ("draft", "info_requested"):
-            return await interaction.followup.send(embed=embeds.summary(app, self.thumb("review")),
-                                                   view=SubmitView(self, app["id"], _prefill(app)), ephemeral=True)
-        await interaction.followup.send(embed=embeds.upload_instructions(app, self.thumb("upload")),
-                                        view=EditDetailsView(self, _prefill(app)), ephemeral=True)
-
-    # ---------- school ID upload ----------
-    @app_commands.command(name="submitid", description="Attach a photo of your school ID to your application.")
-    @app_commands.describe(photo="A clear photo of the front of your school ID")
-    @app_commands.guild_only()
-    @app_commands.checks.cooldown(4, 60.0, key=lambda i: i.user.id)
-    async def submitid(self, interaction: discord.Interaction, photo: discord.Attachment):
-        await interaction.response.defer(ephemeral=True)
-        app = await self.db.arun(svc.get_open_application, self.db, interaction.user.id)
-        if app is None or app["status"] not in ("draft", "info_requested"):
-            return await interaction.followup.send("You don't have an application waiting for an ID photo. Use **/verify** first.", ephemeral=True)
-        _, errors = validate_registration(_prefill(app), self.bot.email_domain())
-        if errors:
-            return await interaction.followup.send("Your details need fixing first. Use **/verify**.", ephemeral=True)
-        if photo.size > MAX_IMAGE_BYTES:
-            return await interaction.followup.send("That file is too large. Please send a photo under 8 MB.", ephemeral=True)
-        try:
-            data = await photo.read()
-        except discord.HTTPException:
-            return await interaction.followup.send("I couldn't download that file. Please try again.", ephemeral=True)
-        mime = sniff_image(data)
-        if mime is None:
-            return await interaction.followup.send("That doesn't look like a photo (JPEG, PNG, WebP or HEIC). Please send an image of your ID.", ephemeral=True)
-        try:
-            stored = await self.db.arun(self.bot.vault.save, app["reference_number"], data)
-        except VaultError:
-            log.exception("Vault save failed")
-            return await interaction.followup.send("I couldn't store your photo securely right now. Please try again shortly.", ephemeral=True)
-        try:
-            await self.db.arun(svc.attach_document, self.db, app["id"], interaction.user.id, stored,
-                               f"id-photo.{EXTENSIONS[mime]}", mime)
-        except svc.ServiceError as exc:
-            await self.db.arun(self.bot.vault.delete, stored)
-            return await interaction.followup.send(str(exc), ephemeral=True)
         await interaction.followup.send(embed=embeds.summary(app, self.thumb("review")),
                                         view=SubmitView(self, app["id"], _prefill(app)), ephemeral=True)
 
@@ -278,7 +243,7 @@ class Verification(commands.Cog):
         try:
             result = await self.db.arun(svc.submit_application, self.db, app_id, interaction.user.id)
         except svc.NotReady as exc:
-            return await interaction.edit_original_response(content=f"Almost there: {exc.missing} still needed. Use **/verify** or **/submitid**.", embed=None, view=None)
+            return await interaction.edit_original_response(content="Some of your details are missing. Use **/verify** to finish them.", embed=None, view=None)
         except svc.ServiceError as exc:
             return await interaction.edit_original_response(content=str(exc), embed=None, view=None)
         app = result.application

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import sys
+import time
 
 import discord
 from discord import app_commands
@@ -11,9 +12,10 @@ from discord.ext import commands
 from config import Config, ConfigError, load_config
 from database.database import Database
 from integrations.id_vault import IdVault, load_or_create_key
+from ui import embeds
 
 COGS = ["cogs.setup", "cogs.verification", "cogs.applications", "cogs.identification", "cogs.members",
-        "cogs.dashboard", "cogs.administration", "cogs.help"]
+        "cogs.dashboard", "cogs.administration", "cogs.idcard", "cogs.help"]
 
 
 class RedactingFilter(logging.Filter):
@@ -38,6 +40,8 @@ class RedEyeBot(commands.Bot):
         super().__init__(command_prefix=commands.when_mentioned, intents=intents, help_command=None)
         self.config = config
         self.db = db
+        self.started_at = time.time()
+        embeds.configure(db)  # messages read the club name from the settings
         data_dir = config.database_path.parent
         key, generated = load_or_create_key(config.id_encryption_key, data_dir / ".id_key")
         if generated:
@@ -106,8 +110,14 @@ def main() -> int:
     for handler in logging.getLogger().handlers:
         handler.addFilter(RedactingFilter(config.secrets()))
 
-    db = Database(config.database_path)
+    problem = config.hosting_problem()
+    if problem:
+        print(f"RED EYE will not start: {problem}", file=sys.stderr)
+        return 1
+
+    db = Database(config.database_path, backup_dir=config.data_dir / "backups")  # backups live on the same saved disk
     db.connect()
+    logging.getLogger("redeye").info("Database: %s (backups in %s)", config.database_path, config.data_dir / "backups")
     bot = RedEyeBot(config, db)
     bot.run(config.discord_token, log_handler=None)
     return 0

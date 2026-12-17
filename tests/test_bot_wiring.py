@@ -26,10 +26,10 @@ def test_cog_loads_and_registers_commands(tmp_path):
         names = {c.name for c in bot.tree.get_commands()}
         await bot.close()
         return names
-    assert {"setup", "status", "verify", "submitid", "applicationstatus", "postpanel", "myid", "myprofile",
+    assert {"setup", "status", "verify", "idcard", "applicationstatus", "postpanel", "myid", "myprofile",
             "acceptrules", "rules", "approve", "reject", "requestinformation", "flag", "suspend", "reinstate", "revoke",
             "memberinfo", "lookup", "editmember", "export", "updateprofile", "auditlogs", "dashboard", "systemsettings",
-            "backup", "help"} <= asyncio.run(run())
+            "backup", "restore", "help"} <= asyncio.run(run())
 
 
 def test_token_is_redacted_from_logs():
@@ -41,7 +41,7 @@ def test_token_is_redacted_from_logs():
 def test_forms_and_buttons_build_without_errors(tmp_path):
     """Constructing every modal/view catches wrong custom IDs, labels or field limits before Discord does."""
     async def run():
-        from cogs.applications import DecidedView, ReasonModal, ReviewView
+        from cogs.applications import LegacyIdView, ReasonModal, ReviewView
         from cogs.verification import EditDetailsView, RegistrationModal, StartView, SubmitView
         cfg = load_config({"DISCORD_TOKEN": "t", "DISCORD_GUILD_ID": "1", "DATABASE_PATH": str(tmp_path / "c.db")})
         db = Database(cfg.database_path, backup_dir=tmp_path / "bk")
@@ -54,7 +54,7 @@ def test_forms_and_buttons_build_without_errors(tmp_path):
         assert len(modal.children) == 5  # Discord allows at most 5 inputs
         from cogs.identification import PublishRulesModal, RulesView
         modal2 = PublishRulesModal(bot.get_cog("Identification"), False, "v1.1") if bot.get_cog("Identification") else None
-        ids = {c.custom_id for v in (StartView(), ReviewView(), DecidedView(), RulesView()) for c in v.children}
+        ids = {c.custom_id for v in (StartView(), ReviewView(), LegacyIdView(), RulesView()) for c in v.children}
         assert {"redeye:rules:agree", "redeye:rules:disagree"} <= ids
         assert {"redeye:start", "redeye:rv:approve", "redeye:rv:reject", "redeye:rv:info",
                 "redeye:rv:flag", "redeye:rv:viewid"} <= ids

@@ -77,7 +77,7 @@ class Members(commands.Cog):
         self.bot.add_view(ProfileChangeView())
 
     def thumb(self, expression="default"):
-        return embeds.reddie_thumb(self.db, expression)
+        return None
 
     async def _post_admin(self, guild, embed: discord.Embed) -> None:
         channel = dh.get_channel(guild, self.db, "review")
@@ -101,7 +101,7 @@ class Members(commands.Cog):
         problems = []
         for member in await self._members_of(guild, student_id):
             problems += await dh.apply_roles(guild, member, self.db, remove=("member",))
-            await dh.send_dm(member, embeds.base("Membership suspended", f"Your Red Pin Club membership has been suspended.\n\n**Reason:** {reason}\n\n"
+            await dh.send_dm(member, embeds.base("Membership suspended", f"Your {embeds.club_name()} membership has been suspended.\n\n**Reason:** {reason}\n\n"
                                                  "Your RED EYE ID and records are kept. Please contact an administrator.", colour=embeds.DARK,
                                                  thumb=self.thumb("rejected")))
         await self._post_admin(guild, embeds.base("Member suspended", f"{student['full_name']} was suspended by <@{admin_id}>.\nReason: {reason}", colour=embeds.DARK))
@@ -117,7 +117,7 @@ class Members(commands.Cog):
                 notes.append(f"{member.display_name} must first agree to the updated rules.")
                 continue
             notes += await dh.apply_roles(guild, member, self.db, add=("member",))
-            await dh.send_dm(member, embeds.base("Membership reinstated", "Your Red Pin Club membership has been reinstated. Welcome back.",
+            await dh.send_dm(member, embeds.base("Membership reinstated", f"Your {embeds.club_name()} membership has been reinstated. Welcome back.",
                                                  colour=discord.Colour.green(), thumb=self.thumb("admitted")))
         await self._post_admin(guild, embeds.base("Member reinstated", f"{student['full_name']} was reinstated by <@{admin_id}>.", colour=discord.Colour.green()))
         return f"Reinstated {student['full_name']}." + ("\n" + "\n".join(notes) if notes else "")
@@ -126,14 +126,16 @@ class Members(commands.Cog):
         student = await self.db.arun(msvc.revoke_member, self.db, student_id, admin_id, reason)
         removed, notes = 0, []
         for member in await self._members_of(guild, student_id):
-            await dh.send_dm(member, embeds.base("Membership removed", f"Your Red Pin Club membership has been removed.\n\n**Reason:** {reason}\n\n"
+            # Take the access away first, so it's gone even if the server refuses to remove this person (e.g. the owner).
+            notes += await dh.apply_roles(guild, member, self.db, remove=("member", "approved"))
+            await dh.send_dm(member, embeds.base("Membership removed", f"Your {embeds.club_name()} membership has been removed.\n\n**Reason:** {reason}\n\n"
                                                  "If you believe this is a mistake, contact an administrator. You may apply again later.",
                                                  colour=embeds.DARK, thumb=self.thumb("rejected")))
             try:
                 await member.kick(reason=f"RED EYE revoke by {admin_id}: {reason}"[:300])
                 removed += 1
             except discord.Forbidden:
-                notes.append(f"Couldn't remove {member.display_name} from the server: give RED EYE the Kick Members permission and a higher role.")
+                notes.append(f"Couldn't kick {member.display_name} (Discord doesn't let bots kick the server owner or anyone above the RED EYE role). Their member role was removed, so they have no access.")
             except discord.HTTPException:
                 notes.append(f"Discord refused to remove {member.display_name}. Remove them manually.")
         await self._post_admin(guild, embeds.base("Member removed", f"{student['full_name']} was removed by <@{admin_id}>.\nReason: {reason}\n"

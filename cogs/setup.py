@@ -1,13 +1,17 @@
 """Server setup: creates the five RED EYE roles and the verification/review channels."""
 from __future__ import annotations
 
+import time
+
 import discord
 from discord import app_commands
 from discord.ext import commands
 
 from security.audit import log_standalone
 from security.permissions import admin_only, resolve_admin_role_id
+from services import discord_helpers as dh
 from services import identification_service as isvc
+from ui import embeds
 
 RED = discord.Colour.from_rgb(200, 16, 46)
 
@@ -31,6 +35,7 @@ CHANNELS = {
 class SetupCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._announced = False
 
     @app_commands.command(name="setup", description="Create RED EYE roles and verification channels (administrators only).")
     @app_commands.describe(lockdown="Also hide all other channels from non-members (recommended once verification is live).")
@@ -127,7 +132,7 @@ class SetupCog(commands.Cog):
 
         embed = discord.Embed(title="RED EYE setup complete", colour=RED,
                               description="\n".join(f"• {line}" for line in report) or "Everything was already set up.")
-        embed.set_footer(text="RED EYE · The Red Pin Club")
+        embed.set_footer(text=embeds.footer_text())
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="status", description="Show RED EYE system health (administrators only).")
@@ -145,7 +150,36 @@ class SetupCog(commands.Cog):
         rules = await db.arun(isvc.get_current_rules, db)
         embed.add_field(name="Rules", value=rules["version"] + (" (placeholder, publish real rules)" if rules["created_by"] is None else ""), inline=True)
         embed.add_field(name="Google", value="Configured" if self.bot.config.google_enabled else "Not configured yet", inline=True)
+        cfg = self.bot.config
+        hosting = "Railway with a saved disk (Volume)" if cfg.on_railway and cfg.volume_mount else ("Railway, NO saved disk" if cfg.on_railway else "Local / Codespace")
+        embed.add_field(name="Running on", value=hosting, inline=True)
+        embed.add_field(name="Online for", value=_uptime(time.time() - self.bot.started_at), inline=True)
+        last = await db.arun(db.last_backup_at)
+        embed.add_field(name="Last backup", value=embeds.ts(last) if last else "none yet", inline=True)
+        embed.add_field(name="ID encryption key", value="From a secret" if cfg.id_encryption_key else "Stored on the disk (set ID_ENCRYPTION_KEY)", inline=True)
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Tell the administrators when the bot (re)starts, so a crash loop never goes unnoticed."""
+        if self._announced:
+            return
+        self._announced = True
+        guild = self.bot.get_guild(self.bot.config.discord_guild_id)
+        channel = dh.get_channel(guild, self.bot.db, "review") if guild else None
+        if channel:
+            try:
+                await channel.send(embed=embeds.base("RED EYE is online", "The bot has started. If you see this often without deploying anything, check the host's logs.",
+                                                     colour=embeds.DARK))
+            except discord.HTTPException:
+                pass
+
+
+def _uptime(seconds: float) -> str:
+    seconds = int(seconds)
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    return (f"{days}d " if days else "") + f"{hours}h {rest // 60}m"
 
 
 async def setup(bot):

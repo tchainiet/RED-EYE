@@ -173,7 +173,7 @@ class DView(discord.ui.View):
 
 def _footer(embed: discord.Embed, page: int, total: int) -> discord.Embed:
     pages = max(1, math.ceil(total / msvc.PAGE_SIZE))
-    embed.set_footer(text=f"{embeds.FOOTER} · {total} result(s) · page {page + 1} of {pages} · session lasts 14 minutes")
+    embed.set_footer(text=f"{embeds.footer_text()} · {total} result(s) · page {page + 1} of {pages} · session lasts 14 minutes")
     return embed
 
 
@@ -253,8 +253,7 @@ class Dashboard(commands.Cog):
 
     async def _app_detail(self, view: DView, state: DState, guild, apps, app):
         revisions = await self.db.arun(svc.revision_count, self.db, app["id"])
-        doc = await self.db.arun(svc.get_document, self.db, app["id"])
-        e = embeds.review_embed(app, revisions=revisions, doc_status=doc["status"] if doc else None)
+        e = embeds.review_embed(app, revisions=revisions)
         reviewable = app["status"] in ("pending", "flagged")
         app_id = app["id"]
 
@@ -268,9 +267,6 @@ class Dashboard(commands.Cog):
                 await i.response.send_modal(ReasonModal(title, label, hint, done))
             return cb
 
-        async def view_id(i):
-            await apps.send_id_photo(i, app)
-
         async def history(i):
             await i.response.defer(ephemeral=True)
             rows, total = await self.db.arun(msvc.audit_page, self.db, 0, None, app_id, None, 15)
@@ -283,7 +279,6 @@ class Dashboard(commands.Cog):
         view.button("Request info", discord.ButtonStyle.primary, 1, modal("Request information", "What is missing or incorrect?", "Tell the applicant what to fix.", apps.act_info), disabled=not reviewable)
         view.button("Flag", discord.ButtonStyle.secondary, 1, modal("Flag application", "Why does this need investigation?", "Visible to administrators only.", apps.act_flag),
                     disabled=app["status"] not in ("pending", "info_requested"))
-        view.button("View ID", discord.ButtonStyle.secondary, 1, view_id, disabled=not (doc and doc["status"] == "stored"))
         view.button("History", discord.ButtonStyle.secondary, 2, history)
         view.button("Back to list", discord.ButtonStyle.secondary, 2, lambda i: view.go(i, app_id=None))
         return e
@@ -348,7 +343,7 @@ class Dashboard(commands.Cog):
         view.button("Remove", discord.ButtonStyle.danger, 1, revoke, disabled=status not in ("active", "suspended"))
         view.button("Edit info", discord.ButtonStyle.primary, 1, edit)
         view.button("Back to results", discord.ButtonStyle.secondary, 2, lambda i: view.go(i, student_id=None))
-        return embeds.member_record(record, embeds.reddie_thumb(self.db, "status"))
+        return embeds.member_record(record, None)
 
     # --- identification registry ---
     async def _render_registry(self, view: DView, state: DState, guild):

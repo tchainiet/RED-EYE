@@ -9,13 +9,10 @@ from services.application_service import ServiceError
 
 CHANNEL_KEYS = ("verification", "review", "welcome")
 ROLE_KEYS = ("pending", "approved", "rejected", "member", "administrator")
-REDDIE_EXPRESSIONS = ("default", "welcome", "upload", "review", "submitted", "request", "approved", "rejected",
-                      "rules", "admitted", "error", "status")
 _DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)+$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]{10,120}$")
 
 OPTIONS = {
-    "photo_grace_hours": "Hours an ID photo is kept after a final decision (0-720)",
     "email_domain": "Required school email domain, or 'none'",
     "notify_join": "Tell administrators when someone joins (on/off)",
     "ping_admins": "Ping the Administrator role for new applications (on/off)",
@@ -28,10 +25,6 @@ def normalize_option(name: str, value: str) -> str:
     value = (value or "").strip()
     if name not in OPTIONS:
         raise ServiceError("Unknown setting.")
-    if name == "photo_grace_hours":
-        if not value.isdigit() or not 0 <= int(value) <= 720:
-            raise ServiceError("Enter a whole number of hours from 0 to 720.")
-        return str(int(value))
     if name == "email_domain":
         value = value.lstrip("@").lower()
         if value in ("none", ""):
@@ -77,15 +70,3 @@ def set_role(db: Database, admin_id: int, which: str, role_id: int) -> None:
     if which not in ROLE_KEYS:
         raise ServiceError("Unknown role setting.")
     _store(db, admin_id, f"role.{which}", str(role_id), f"{which} role")
-
-
-def set_reddie_image(db: Database, admin_id: int, expression: str, url: str) -> str:
-    if expression not in REDDIE_EXPRESSIONS:
-        raise ServiceError("Unknown Reddie expression.")
-    url = (url or "").strip()
-    if url.lower() == "none":
-        url = ""
-    elif not (url.startswith("https://") and len(url) <= 500 and " " not in url):
-        raise ServiceError("Use a direct https:// link to an image, or 'none' to remove it.")
-    _store(db, admin_id, f"reddie.{expression}", url, f"Reddie image '{expression}'")
-    return url
